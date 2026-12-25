@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Сканер Артикула для ПК</title>
+    <!-- Tesseract.js для распознавания текста прямо в браузере -->
+    <script src='https://unpkg.com/tesseract.js@v4.1.1/dist/tesseract.min.js'></script>
+    <style>
+        body { margin: 0; background: #000; overflow: hidden; font-family: sans-serif; color: white; }
+        
+        /* Камера на весь экран */
+        #video { 
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%; 
+            object-fit: cover; z-index: 1; 
+        }
+
+        /* Красная рамка-прицел (ЗОНА АРТИКУЛА) */
+        /* Настройте эти значения под ваш стикер! */
+        #target-zone {
+            position: absolute;
+            top: 35%;      /* Сдвиг сверху */
+            left: 15%;     /* Сдвиг слева */
+            width: 70%;    /* Ширина рамки */
+            height: 12%;   /* Высота рамки */
+            border: 4px solid #ff3b30;
+            box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.75); /* Затемнение вокруг */
+            z-index: 2;
+            pointer-events: none;
+        }
+        
+        #target-label {
+            position: absolute; top: -25px; left: 0;
+            background: #ff3b30; padding: 2px 8px; font-size: 14px; font-weight: bold;
+        }
+
+        /* Панель управления */
+        #controls {
+            position: absolute; bottom: 0; left: 0; width: 100%; 
+            background: rgba(0,0,0,0.9); padding: 20px; box-sizing: border-box;
+            z-index: 3; text-align: center;
+        }
+
+        button {
+            background: #34c759; color: white; border: none; padding: 18px;
+            font-size: 22px; border-radius: 12px; width: 100%; max-width: 400px;
+            cursor: pointer; font-weight: bold; margin-bottom: 10px;
+        }
+        button:disabled { background: #555; }
+        button:active:not(:disabled) { transform: scale(0.97); }
+
+        #result { 
+            display: none; margin-top: 10px; padding: 10px; 
+            background: #1c1c1e; border-radius: 8px; word-break: break-all;
+        }
+        .status { font-size: 14px; color: #aaa; margin-top: 5px; }
+    </style>
+</head>
+<body>
+
+    <video id="video" autoplay playsinline muted></video>
+
+    <!-- ПРИЦЕЛ: Двигайте параметры top/left/width/height в CSS выше, чтобы попасть точно на артикул -->
+    <div id="target-zone">
+        <span id="target-label">АРТИКУЛ</span>
+    </div>
+
+    <div id="controls">
+        <button id="scanBtn" onclick="scanArticle()">📸 РАСПОЗНАТЬ АРТИКУЛ</button>
+        
+        <div id="result">
+            <div style="font-size: 24px; font-weight: bold; color: #34c759;" id="articleText"></div>
+            <div class="status">✅ Скопировано! Откройте BT-клавиатуру и нажмите "Вставить"</div>
+        </div>
+    </div>
+
+<script>
+    const video = document.getElementById('video');
+    const scanBtn = document.getElementById('scanBtn');
+    const resultDiv = document.getElementById('result');
+    const articleText = document.getElementById('articleText');
+
+    // 1. Запуск задней камеры
+    async function startCamera() {
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({ 
+                video: { facingMode: "environment", width: { ideal: 1920 }, height: { ideal: 1080 } } 
+            });
+            video.srcObject = stream;
+        } catch (err) {
+            alert("Нет доступа к камере! Разрешите доступ в настройках браузера.");
+        }
+    }
+    startCamera();
+
+    // 2. Основная функция сканирования
+    async function scanArticle() {
+        scanBtn.disabled = true;
+        scanBtn.innerText = "⏳ Читаю...";
+        resultDiv.style.display = 'none';
+
+        // Вырезаем только область внутри красной рамки
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        
+        // Координаты рамки из CSS (должны совпадать!)
+        const zx = 0.15, zy = 0.35, zw = 0.70, zh = 0.12;
+        
+        canvas.width = video.videoWidth * zw;
+        canvas.height = video.videoHeight * zh;
+        
+        ctx.drawImage(
+            video, 
+            video.videoWidth * zx, video.videoHeight * zy, 
+            canvas.width, canvas.height, 
+            0, 0, canvas.width, canvas.height
+        );
+
+        // Распознаем текст через Tesseract
+        try {
+            const { data: { text } } = await Tesseract.recognize(canvas, 'eng+rus', { 
+                logger: m => console.log(m.progress) 
+            });
+
+            // Очищаем от мусора: оставляем только буквы, цифры, дефисы и точки
+            let clean = text.replace(/[^a-zA-Z0-9\-\.\s]/g, '').trim();
+            
+            // Берем самую короткую непустую строку (обычно это и есть артикул)
+            let lines = clean.split('\n').filter(l => l.length > 1);
+            let article = lines.reduce((a, b) => a.length <= b.length ? a : b, "") || "НЕ НАЙДЕНО";
+
+            // Показываем результат
+            articleText.innerText = article;
+            resultDiv.style.display = 'block';
+            
+            // Копируем в буфер обмена
+            await navigator.clipboard.writeText(article);
+            
+            // Вибрация для подтверждения
+            if (navigator.vibrate) navigator.vibrate(200);
+
+        } catch (err) {
+            articleText.innerText = "Ошибка: " + err.message;
+            resultDiv.style.display = 'block';
+        } finally {
+            scanBtn.disabled = false;
+            scanBtn.innerText = "📸 ЕЩЁ РАЗ";
+        }
+    }
+</script>
+
+</body>
+</html>
